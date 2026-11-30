@@ -1,0 +1,12 @@
+node_modules/
+dist/
+target/
+*.log
+/*.exe
+/.env*
+/src-tauri/gen/
+/src-tauri/vendor/windows-x86_64/
+/src-tauri/vendor/linux-x86_64/
+/src-tauri/vendor/linux-arm64/
+/src-tauri/vendor/domains.txt
+/src-tauri/vendor/LICENSE.zapret.txt
