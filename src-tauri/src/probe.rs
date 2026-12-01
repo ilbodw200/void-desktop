@@ -27,14 +27,29 @@ pub async fn connection() -> Result<Duration, String> {
         .build()
         .map_err(|error| error.to_string())?;
 
-    let (first, second, third) = tokio::join!(sample(&client), sample(&client), sample(&client));
-    let results = [first, second, third];
-    let mut samples: Vec<_> = results.iter().filter_map(|result| result.as_ref().ok().copied()).collect();
-    samples.sort_unstable();
-    match samples.as_slice() {
-        [first, second] => Ok(*first + (*second - *first) / 2),
-        [_, median, _] => Ok(*median),
-        _ => Err(results.into_iter().find_map(Result::err)
-            .unwrap_or_else(|| "Fewer than two rounds reached both services".into())),
+    let mut pending = tokio::task::JoinSet::new();
+    for _ in 0..3 {
+        let client = client.clone();
+        pending.spawn(async move { sample(&client).await });
     }
+
+    let mut first = None::<Duration>;
+    let mut failures = 0;
+    while let Some(result) = pending.join_next().await {
+        match result.map_err(|error| error.to_string()).and_then(|sample| sample) {
+            Ok(latency) => {
+                if let Some(first) = first {
+                    return Ok((first + latency) / 2);
+                }
+                first = Some(latency);
+            }
+            Err(error) => {
+                failures += 1;
+                if failures == 2 {
+                    return Err(error);
+                }
+            }
+        }
+    }
+    Err("Fewer than two rounds reached both services".into())
 }

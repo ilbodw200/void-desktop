@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "VOID",
-  "version": "0.1.2",
+  "version": "1.0.6",
   "identifier": "net.voiddesktop.app",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -13,22 +13,18 @@
     "windows": [
       {
         "label": "main",
-        "title": "VOID",
+        "title": "VOID 1.0.6",
         "width": 420,
         "height": 550,
         "center": true,
-        "resizable": false,
-        "maximizable": false,
-        "decorations": false,
-        "transparent": true,
+        "resizable": true,
+        "maximizable": true,
+        "decorations": true,
+        "transparent": false,
         "theme": "Dark",
-        "windowEffects": {
-          "effects": [
-            "mica",
-            "acrylic"
-          ]
-        },
-        "shadow": false
+        "shadow": true,
+        "minWidth": 340,
+        "minHeight": 440
       }
     ],
     "security": {
@@ -50,7 +46,14 @@
       "nsis": {
         "installMode": "perMachine",
         "installerHooks": "installer/hooks.nsh",
-        "displayLanguageSelector": false
+        "displayLanguageSelector": false,
+        "headerImage": "installer/header.bmp",
+        "sidebarImage": "installer/sidebar.bmp",
+        "installerIcon": "icons/icon.ico",
+        "languages": [
+          "English",
+          "Russian"
+        ]
       }
     },
     "linux": {

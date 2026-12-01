@@ -1,7 +1,19 @@
-use crate::{bootstrap, cleanup, dns, probe, zapret};
+use crate::{bootstrap, cleanup, dns, probe, updater, zapret};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
-use tokio::process::Child;
+use sha2::{Digest, Sha256};
+use std::{path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
+
+#[derive(Deserialize, Serialize)]
+struct CachedStrategy {
+    routing: String,
+    preset: String,
+    latency_ms: u64,
+    checked_at: u64,
+}
+
+fn unix_seconds() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -44,6 +56,8 @@ impl Settings {
 #[derive(Clone, Serialize)]
 pub struct Status {
     pub dpi: bool,
+    pub quick_start: bool,
+    pub strategy_checked_at: Option<u64>,
     pub dns: bool,
     pub dns_address: Option<String>,
     pub latency: Option<u64>,
@@ -55,7 +69,7 @@ pub struct Status {
 pub struct Core {
     pub root: PathBuf,
     pub settings: Settings,
-    child: Option<Child>,
+    child: Option<zapret::Worker>,
     resolver: Option<dns::Resolver>,
     selected: Option<(String, Option<u64>)>,
     pub error: Option<String>,
@@ -77,8 +91,13 @@ impl Core {
 
     pub fn status(&self) -> Status {
         let resolver = self.resolver.as_ref().filter(|resolver| resolver.running());
+        let cache = self.cached_strategy();
         Status {
             dpi: self.child.is_some(),
+            quick_start: cache.is_some(),
+            strategy_checked_at: cache.as_ref()
+                .filter(|cache| self.selected.as_ref().is_none_or(|(preset, _)| *preset == cache.preset))
+                .map(|cache| cache.checked_at),
             dns: resolver.is_some(),
             dns_address: resolver.map(|resolver| resolver.address.to_string()),
             latency: self.selected.as_ref().and_then(|item| item.1)
@@ -95,13 +114,45 @@ impl Core {
         bootstrap::write_atomic(&self.root.join("settings.json"), &data)
     }
 
+    fn routing_key(&self) -> String {
+        let settings = &self.settings;
+        let inputs = (&settings.scope, &settings.domains, &settings.exclusions);
+        let mut digest = Sha256::new();
+        digest.update(env!("CARGO_PKG_VERSION").as_bytes());
+        digest.update(serde_json::to_vec(&inputs).expect("routing settings serialize"));
+        if settings.scope == "broad" {
+            digest.update(updater::list(&self.root).as_bytes());
+        }
+        format!("{:x}", digest.finalize())
+    }
+
+    fn cached_strategy(&self) -> Option<CachedStrategy> {
+        if self.settings.strategy != "auto" { return None; }
+        let bytes = std::fs::read(self.root.join("strategy-cache.json")).ok()?;
+        let cache: CachedStrategy = serde_json::from_slice(&bytes).ok()?;
+        let age = unix_seconds().checked_sub(cache.checked_at)?;
+        (age < 24 * 60 * 60 && cache.routing == self.routing_key()
+            && zapret::PRESETS.contains(&cache.preset.as_str())).then_some(cache)
+    }
+
+    async fn start_dpi(&mut self) -> Result<(), String> {
+        if let Some(cache) = self.cached_strategy() {
+            if let Ok(child) = zapret::start(&self.root, &self.settings, &cache.preset).await {
+                self.child = Some(child);
+                self.selected = Some((cache.preset, Some(cache.latency_ms)));
+                return Ok(());
+            }
+        }
+        self.rescan().await
+    }
+
     pub async fn toggle(&mut self, feature: &str, enabled: bool) -> Result<(), String> {
         match (feature, enabled) {
             ("dns", true) if self.settings.mode == "warp" =>
                 return Err("WARP is unavailable in this build. Select DoH in Settings.".into()),
             ("dns", true) if !self.status().dns => { self.resolver = Some(dns::start().await?); }
             ("dns", false) => { self.resolver = None; }
-            ("dpi", true) if self.child.is_none() => { self.rescan().await?; }
+            ("dpi", true) if self.child.is_none() => { self.start_dpi().await?; }
             ("dpi", false) => { self.stop_dpi().await?; }
             ("dpi" | "dns", true) => {}
             _ => return Err("Unknown feature".into()),
@@ -161,7 +212,14 @@ impl Core {
         }
         let (preset, latency) = winner.ok_or_else(|| errors.join(" · "))?;
         self.child = Some(zapret::start(&self.root, &self.settings, preset).await?);
-        self.selected = Some((preset.into(), Some(latency.as_millis() as u64)));
+        let latency_ms = latency.as_millis() as u64;
+        let cache = CachedStrategy {
+            routing: self.routing_key(), preset: preset.into(), latency_ms, checked_at: unix_seconds(),
+        };
+        if let Ok(bytes) = serde_json::to_vec(&cache) {
+            let _ = bootstrap::write_atomic(&self.root.join("strategy-cache.json"), &bytes);
+        }
+        self.selected = Some((cache.preset, Some(latency_ms)));
         Ok(())
     }
 

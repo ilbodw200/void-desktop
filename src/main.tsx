@@ -1,17 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { getVersion } from '@tauri-apps/api/app';
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { getCurrentWindow } from '@tauri-apps/api/window';
 import { AnimatePresence, motion, MotionConfig } from 'framer-motion';
-import { ArrowLeft, ArrowRight, Cloud, Globe2, Minus, RefreshCw, SlidersHorizontal, X } from 'lucide-react';
+import { Activity, ArrowLeft, ArrowRight, ChevronUp, Cloud, Globe2, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import '@fontsource-variable/geist';
 import '@fontsource-variable/geist-mono';
 import './style.css';
 
 type Settings = { scope: 'focused' | 'broad'; domains: string; exclusions: string; strategy: string; mode: 'doh' | 'warp'; autostart: boolean; updates: boolean; language: 'en' | 'ru' };
-type Status = { dpi: boolean; dns: boolean; dns_address: string | null; latency: number | null; preset: string | null; settings: Settings; error: string | null };
+type Status = { dpi: boolean; quick_start: boolean; strategy_checked_at: number | null; dns: boolean; dns_address: string | null; latency: number | null; preset: string | null; settings: Settings; error: string | null };
+type UpdateInfo = { installed: string; latest: string; available: boolean; notes: string };
 const initial: Status = {
-  dpi: false, dns: false, dns_address: null, latency: null, preset: null, error: null,
+  dpi: false, quick_start: false, strategy_checked_at: null, dns: false, dns_address: null, latency: null, preset: null, error: null,
   settings: { scope: 'focused', domains: '', exclusions: '', strategy: 'auto', mode: 'doh', autostart: false, updates: true, language: 'en' },
 };
 const native = isTauri();
@@ -22,6 +23,12 @@ function App() {
   const [status, setStatus] = useState(initial);
   const [ready, setReady] = useState(!native);
   const [settingsOpen, openSettings] = useState(false);
+  const [detailsOpen, openDetails] = useState(false);
+  const [version, setVersion] = useState('');
+  const [release, setRelease] = useState<UpdateInfo | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateError, setUpdateError] = useState(false);
+  const overlayOpen = settingsOpen || detailsOpen;
   const [draft, setDraft] = useState(initial.settings);
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
@@ -40,6 +47,7 @@ function App() {
 
   useEffect(() => {
     if (!native) return;
+    void getVersion().then(setVersion).catch(() => undefined);
     let mounted = true;
     const refresh = () => {
       invoke<Status>('status').then(value => {
@@ -56,18 +64,18 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!settingsOpen) return;
+    if (!overlayOpen) return;
     const close = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') openSettings(false);
+      if (event.key === 'Escape') { openSettings(false); openDetails(false); }
     };
     window.addEventListener('keydown', close);
     return () => window.removeEventListener('keydown', close);
-  }, [settingsOpen]);
+  }, [overlayOpen]);
 
   async function act(command: string, args?: Record<string, unknown>, preview?: Status) {
     setBusy(true);
     setScanning(native && status.settings.strategy === 'auto' &&
-      (command === 'rescan' || (args?.feature === 'dpi' && args.enabled === true)));
+      (command === 'rescan' || (args?.feature === 'dpi' && args.enabled === true && !status.quick_start)));
     setError('');
     try {
       if (native) setStatus(await invoke<Status>(command, args));
@@ -82,9 +90,24 @@ function App() {
     }
   }
 
-  const windowAction = (action: 'minimize' | 'close') => {
-    if (native) void getCurrentWindow()[action]().catch(reason => setError(String(reason)));
-  };
+  async function checkUpdates() {
+    setCheckingUpdates(true);
+    setUpdateError(false);
+    setRelease(null);
+    try {
+      setRelease(await invoke<UpdateInfo>('check_updates'));
+    } catch {
+      setUpdateError(true);
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }
+
+  const unchecked = t('No recent check', 'Нет недавней проверки');
+  const checkedAt = status.strategy_checked_at === null ? unchecked
+    : new Date(status.strategy_checked_at * 1000).toLocaleString(ru ? 'ru-RU' : 'en', {
+        dateStyle: 'medium', timeStyle: 'short',
+      });
 
   function update<K extends keyof Settings>(key: K, value: Settings[K]) {
     setDraft(current => ({ ...current, [key]: value }));
@@ -92,47 +115,62 @@ function App() {
 
   return <MotionConfig reducedMotion="user">
     <main className="shell" data-active={active} data-scanning={scanning}>
-      <header className="titlebar" data-tauri-drag-region>
-        <div className="brand" data-tauri-drag-region><span className={active ? 'ring on' : 'ring'} />void<span className="brand-dot">.</span></div>
-        <div className="window-actions">
-          <button title={t('Minimize', 'Свернуть')} aria-label={t('Minimize', 'Свернуть')} disabled={!native} onClick={() => windowAction('minimize')}><Minus size={14} /></button>
-          <button title={t('Close to tray', 'Свернуть в трей')} aria-label={t('Close to tray', 'Свернуть в трей')} disabled={!native} onClick={() => windowAction('close')}><X size={14} /></button>
-        </div>
+      <header className="titlebar" inert={overlayOpen}>
+        <div className="brand"><span className={active ? 'ring on' : 'ring'} />void<span className="brand-dot">.</span></div>
+        {ready && <button className="icon-button" aria-label={t('Settings', 'Настройки')} title={t('Settings', 'Настройки')} onClick={() => { setDraft(status.settings); openSettings(true); }}><SlidersHorizontal size={16} /></button>}
       </header>
 
       {!ready ? <div className="loading"><span className="ring pulse" /> <strong>void.</strong><p>{t('Starting VOID…', 'Запускаем VOID…')}</p><div className="loading-track" /></div> : <>
-        <section className="main-panel" aria-label="VOID" inert={settingsOpen}>
+        <section className="main-panel" aria-label="VOID" inert={overlayOpen}>
           <div className="hero">
-            <div className="signal" aria-hidden="true">
-              <span className="signal-grid" />
-              <span className="signal-disk" />
-              <span className="signal-orbit" />
-              <span className="signal-dot" />
-            </div>
             <div className="section-head">
+              <span className="hero-symbol" aria-hidden="true"><Activity size={75} strokeWidth={0.8}/></span>
               <h1>{t('Connection', 'Подключение')}</h1>
-              <button className="icon-button" aria-label={t('Settings', 'Настройки')} title={t('Settings', 'Настройки')} onClick={() => { setDraft(status.settings); openSettings(true); }}><SlidersHorizontal size={16} /></button>
+              <p>{t('DPI bypass and encrypted DNS', 'Обход DPI и зашифрованный DNS')}</p>
             </div>
           </div>
-          <Feature icon={<Globe2 size={19} strokeWidth={1.6} />} title={t("Bypass DPI", "Обход DPI")} sub="YouTube · Discord · Telegram Web" checked={status.dpi} disabled={busy}
+          <div className="features">
+            <Feature icon={<Globe2 size={19} strokeWidth={1.6} />} title={t("Bypass DPI", "Обход DPI")} sub="YouTube · Discord · Telegram Web" checked={status.dpi} disabled={busy}
             onChange={() => void act('toggle', { feature: 'dpi', enabled: !status.dpi }, { ...status, dpi: !status.dpi })} />
           <Feature icon={<Cloud size={20} strokeWidth={1.6} />} title="Cloudflare 1.1.1.1" sub={t("Encrypted DNS over HTTPS", "Шифрование DNS через HTTPS")} checked={status.dns} disabled={busy}
             onChange={() => void act('toggle', { feature: 'dns', enabled: !status.dns }, { ...status, dns: !status.dns })} />
+          </div>
           {status.dns_address && <p className="resolver-address"><span>{t("Local DNS", "Локальный DNS")}</span><code>{status.dns_address}</code></p>}
           {(error || status.error) && <div className="notice" role="alert">{error || status.error}</div>}
         </section>
 
-        <footer className="status" role="status" inert={settingsOpen}>
-          <span className={active ? 'indicator active' : 'indicator'} />
+        <footer inert={overlayOpen}>
+          <button type="button" className="status" aria-label={t('Connection details', 'Подробности подключения')}
+            aria-haspopup="dialog" onClick={() => openDetails(true)}>
+          {scanning ? <Activity size={15} className="scan-icon" aria-hidden="true" /> : <span className={active ? 'indicator active' : 'indicator'} />}
           <span>{scanning ? t('Comparing strategies…', 'Сравниваем стратегии…') : busy ? t('Applying…', 'Применяем…') : active ? t('Active', 'Активно') : t('Ready', 'Готово')}</span>
           {status.latency !== null && !scanning && <span className="latency">{status.latency} {t("ms", "мс")}</span>}
           {status.preset && !scanning && <span className="preset">{status.preset}</span>}
           {!native && <span className="preview-label">{t('preview', 'предпросмотр')}</span>}
+          <ChevronUp size={15} className="status-chevron" aria-hidden="true" />
+          </button>
         </footer>
       </>}
 
       <AnimatePresence>
-        {settingsOpen && <motion.section role="dialog" aria-modal="true" aria-labelledby="settings-title" className="sheet" lang={draft.language}
+        {detailsOpen && <motion.section key="details" role="dialog" aria-modal="true" aria-labelledby="details-title" className="sheet"
+          initial={{ y: '100%' }} animate={{ y: 0 }} exit={{ y: '100%' }} transition={spring}>
+          <div className="sheet-header">
+            <button autoFocus className="icon-button" aria-label={t('Back', 'Назад')} onClick={() => openDetails(false)}><ArrowLeft size={16} /></button>
+            <h2 id="details-title">{t('Connection details', 'Подробности подключения')}</h2>
+          </div>
+          <div className="details-body">
+            <dl className="details-list">
+              <div><dt>{t('DPI strategy', 'Стратегия обхода')}</dt><dd>{status.preset ?? '—'}</dd></div>
+              <div><dt>{t('YouTube and Discord', 'YouTube и Discord')}</dt><dd>{status.strategy_checked_at ? t('Passed last check', 'Последняя проверка успешна') : unchecked}</dd></div>
+              <div><dt>{t('Strategy checked', 'Время проверки')}</dt><dd>{checkedAt}</dd></div>
+              <div><dt>{t('Local DNS', 'Локальный DNS')}</dt><dd>{status.dns_address ?? t('Off', 'Выключен')}</dd></div>
+            </dl>
+            {(error || status.error) && <div className="notice" role="alert">{error || status.error}</div>}
+          </div>
+        </motion.section>}
+
+        {settingsOpen && <motion.section key="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title" className="sheet" lang={draft.language}
           initial={{ y: '100%' }} animate={{ y: 0 }} exit={{ y: '100%' }} transition={spring}>
           <div className="sheet-header">
             <button autoFocus className="icon-button" aria-label={settingsText('Back', 'Назад')} onClick={() => openSettings(false)}><ArrowLeft size={16} /></button>
@@ -185,6 +223,22 @@ function App() {
                 </label>
                 <label className="check"><input type="checkbox" checked={draft.autostart} onChange={event => update('autostart', event.target.checked)} />{settingsText('Launch at sign-in', 'Запускать при входе в систему')}</label>
                 <label className="check"><input type="checkbox" checked={draft.updates} onChange={event => update('updates', event.target.checked)} />{settingsText('Update site lists in the background', 'Обновлять списки сайтов в фоне')}</label>
+              </fieldset>
+              <fieldset className="settings-group">
+                <legend>{settingsText('Updates', 'Обновления')}</legend>
+                {(release?.installed || version) && <p className="setting-hint">{settingsText('Installed version', 'Установленная версия')} · {release?.installed || version}</p>}
+                <button type="button" className="secondary-button" disabled={!native || checkingUpdates} onClick={() => void checkUpdates()}>
+                  <RefreshCw size={13} className={checkingUpdates ? 'rotating' : undefined} />
+                  {checkingUpdates ? settingsText('Checking…', 'Проверяем…') : settingsText('Check for updates', 'Проверить обновления')}
+                </button>
+                {updateError && <p className="notice" role="alert">{settingsText('GitHub did not return release information.', 'Не удалось получить сведения о релизе с GitHub.')}</p>}
+                {release && <div className="update-result" role="status">
+                  <p>{release.available ? settingsText('Update available', 'Доступно обновление') : settingsText('No newer release', 'Новых релизов нет')} · {release.latest}</p>
+                  {release.available && release.notes && <pre>{release.notes}</pre>}
+                  <button type="button" className="secondary-button" onClick={() => void invoke('open_releases').catch(() => setUpdateError(true))}>
+                    {settingsText('Open GitHub releases', 'Открыть релизы на GitHub')} <ArrowRight size={13} />
+                  </button>
+                </div>}
               </fieldset>
               {error && <div className="notice" role="alert">{error}</div>}
             </div>

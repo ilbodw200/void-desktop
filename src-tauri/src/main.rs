@@ -4,6 +4,7 @@ mod bootstrap;
 mod cleanup;
 mod dns;
 mod probe;
+mod releases;
 mod service;
 mod updater;
 mod zapret;
@@ -18,6 +19,9 @@ use tauri::{
 };
 use tauri_plugin_autostart::ManagerExt;
 use tokio::sync::Mutex;
+use tauri_plugin_window_state::{AppHandleExt, StateFlags};
+
+const WINDOW_STATE: StateFlags = StateFlags::SIZE.union(StateFlags::POSITION).union(StateFlags::MAXIMIZED);
 
 type Shared = Mutex<Core>;
 #[derive(Default)]
@@ -159,11 +163,13 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_autostart::Builder::new().build())
+        .plugin(tauri_plugin_window_state::Builder::default().with_state_flags(WINDOW_STATE).build())
         .manage(Quitting::default())
-        .invoke_handler(tauri::generate_handler![status, toggle, save_settings, rescan])
+        .invoke_handler(tauri::generate_handler![status, toggle, save_settings, rescan, releases::check_updates, releases::open_releases])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                let _ = window.app_handle().save_window_state(WINDOW_STATE);
                 if window.app_handle().tray_by_id("void").is_some() {
                     let _ = window.hide();
                 } else {
