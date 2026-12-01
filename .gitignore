@@ -6,6 +6,7 @@ target/
 /.env*
 /src-tauri/gen/
 /src-tauri/vendor/windows-x86_64/
+/src-tauri/vendor/flowseal/
 /src-tauri/vendor/linux-x86_64/
 /src-tauri/vendor/linux-arm64/
 /src-tauri/vendor/domains.txt

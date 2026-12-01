@@ -1,9 +1,15 @@
-use crate::{bootstrap, cleanup, service::Settings, updater};
+use crate::{cleanup, service::Settings};
+#[cfg(not(windows))]
+use crate::{bootstrap, updater};
 use std::{path::Path, process::Stdio, time::Duration};
-use tokio::{process::{Child, Command}, time::sleep};
+use tokio::{process::Child, time::sleep};
+#[cfg(not(windows))]
+use tokio::process::Command;
 
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+mod flowseal;
 
 pub struct Worker {
     child: Child,
@@ -17,8 +23,17 @@ impl Worker {
     }
 }
 
-pub const PRESETS: [&str; 2] = ["v4-general", "v4-split"];
-const FOCUSED: &str = "youtube.com\nyoutu.be\ngooglevideo.com\nytimg.com\nyoutubei.googleapis.com\ndiscord.com\ndiscord.gg\ndiscordapp.com\ndiscordapp.net\ntelegram.org\nt.me\ntelegram.me\n";
+#[cfg(windows)]
+pub fn presets() -> impl Iterator<Item = &'static str> {
+    flowseal::PROFILES.iter().map(|(name, _)| *name)
+}
+
+#[cfg(not(windows))]
+pub fn presets() -> impl Iterator<Item = &'static str> {
+    ["v4-general", "v4-split"].into_iter()
+}
+
+const FOCUSED: &str = "youtube.com\nyoutu.be\ngooglevideo.com\nytimg.com\nyoutubei.googleapis.com\ndiscord.com\ndiscord.gg\ndiscordapp.com\ndiscordapp.net\n";
 
 
 pub fn domains(input: &str) -> Result<Vec<String>, String> {
@@ -36,62 +51,14 @@ pub fn domains(input: &str) -> Result<Vec<String>, String> {
 }
 
 pub async fn start(root: &Path, settings: &Settings, preset: &str) -> Result<Worker, String> {
-    #[cfg(target_os = "windows")]
-    let dir = {
-        use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
-        let system = RegKey::predef(HKEY_LOCAL_MACHINE)
-            .open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion")
-            .map_err(|error| error.to_string())?;
-        let program_files: String = system.get_value("ProgramFilesDir")
-            .map_err(|error| error.to_string())?;
-        // Keep the driver and its DLLs outside user-writable application data.
-        let protected = std::path::PathBuf::from(program_files).join("VOID Runtime");
-        bootstrap::install(&protected)?
-    };
-    #[cfg(not(target_os = "windows"))]
-    let dir = bootstrap::install(root)?;
     #[cfg(windows)]
-    windows::clear_orphans(&dir.join("winws.exe"))?;
-    let extra = domains(&settings.domains)?;
-    let excluded = domains(&settings.exclusions)?;
-    let mut list = String::from(FOCUSED);
-    if settings.scope == "broad" {
-        list.push_str(&updater::list(root));
-        list.push('\n');
-    }
-    for domain in extra {
-        list.push_str(&domain);
-        list.push('\n');
-    }
-    bootstrap::write_atomic(&dir.join("domains.txt"), list.as_bytes())?;
-    bootstrap::write_atomic(&dir.join("exclude.txt"), excluded.join("\n").as_bytes())?;
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        use std::os::windows::process::CommandExt;
-        let mut command = std::process::Command::new(dir.join("winws.exe"));
-        command.creation_flags(0x08000000).args(["--wf-tcp=443", "--wf-udp=443,50000-50100"]);
-        Command::from(command)
-    };
-    #[cfg(not(target_os = "windows"))]
-    let mut command = {
-        let mut command = Command::new(dir.join("nfqws"));
-        command.arg("--qnum=21790");
-        command
-    };
-    let exclusion = if excluded.is_empty() { vec![] } else { vec!["--hostlist-exclude=exclude.txt"] };
+    let (dir, mut command) = flowseal::command(root, settings, preset)?;
+    #[cfg(not(windows))]
+    let (dir, mut command) = linux_command(root, settings, preset)?;
     let log = tempfile::tempfile_in(&dir).map_err(|error| error.to_string())?;
     let pipe = || log.try_clone().map(Stdio::from).map_err(|error| error.to_string());
-    command.current_dir(&dir).kill_on_drop(true).stdin(Stdio::null())
-        .stdout(pipe()?).stderr(pipe()?)
-        .arg("--filter-tcp=443").arg("--hostlist=domains.txt").args(&exclusion);
-    if preset == "v4-split" {
-        command.args(["--dpi-desync=multisplit", "--dpi-desync-split-pos=1,midsld"]);
-    } else {
-        command.args(["--dpi-desync=fake,multidisorder", "--dpi-desync-split-pos=1,midsld", "--dpi-desync-fooling=badseq"]);
-    }
-    command.args(["--new", "--filter-udp=443", "--filter-l7=quic", "--hostlist=domains.txt"])
-        .args(&exclusion).args(["--dpi-desync=fake", "--dpi-desync-repeats=5", "--new",
-            "--filter-udp=50000-50100", "--filter-l7=discord,stun", "--dpi-desync=fake", "--dpi-desync-repeats=5"]);
+    command.kill_on_drop(true).stdin(Stdio::null())
+        .stdout(pipe()?).stderr(pipe()?);
     #[cfg(windows)]
     let job = windows::create_job().map_err(|error| format!("Could not prepare winws supervision: {error}"))?;
     let mut child = command.spawn().map_err(|error| {
@@ -125,6 +92,37 @@ pub async fn start(root: &Path, settings: &Settings, preset: &str) -> Result<Wor
         #[cfg(windows)]
         _job: job,
     })
+}
+
+#[cfg(not(windows))]
+fn linux_command(root: &Path, settings: &Settings, preset: &str) -> Result<(std::path::PathBuf, Command), String> {
+    let dir = bootstrap::install(root)?;
+    let extra = domains(&settings.domains)?;
+    let excluded = domains(&settings.exclusions)?;
+    let mut list = String::from(FOCUSED);
+    if settings.scope == "broad" {
+        list.push_str(&updater::list(root));
+        list.push('\n');
+    }
+    for domain in extra {
+        list.push_str(&domain);
+        list.push('\n');
+    }
+    bootstrap::write_atomic(&dir.join("domains.txt"), list.as_bytes())?;
+    bootstrap::write_atomic(&dir.join("exclude.txt"), excluded.join("\n").as_bytes())?;
+    let exclusion = if excluded.is_empty() { vec![] } else { vec!["--hostlist-exclude=exclude.txt"] };
+    let mut command = Command::new(dir.join("nfqws"));
+    command.current_dir(&dir).arg("--qnum=21790")
+        .arg("--filter-tcp=443").arg("--hostlist=domains.txt").args(&exclusion);
+    if preset == "v4-split" {
+        command.args(["--dpi-desync=multisplit", "--dpi-desync-split-pos=1,midsld"]);
+    } else {
+        command.args(["--dpi-desync=fake,multidisorder", "--dpi-desync-split-pos=1,midsld", "--dpi-desync-fooling=badseq"]);
+    }
+    command.args(["--new", "--filter-udp=443", "--filter-l7=quic", "--hostlist=domains.txt"])
+        .args(&exclusion).args(["--dpi-desync=fake", "--dpi-desync-repeats=5", "--new",
+            "--filter-udp=50000-50100", "--filter-l7=discord,stun", "--dpi-desync=fake", "--dpi-desync-repeats=5"]);
+    Ok((dir, command))
 }
 
 fn start_failure(status: std::process::ExitStatus, mut log: std::fs::File) -> String {

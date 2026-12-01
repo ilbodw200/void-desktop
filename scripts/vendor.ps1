@@ -1,10 +1,11 @@
 # Build the embedded component set from pinned release archives.
-param([string]$ZapretArchive, [string]$FlowsealArchive)
+param([string]$ZapretArchive, [string]$FlowsealArchive, [string]$FlowsealWindowsArchive)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $vendor = Join-Path $root 'src-tauri/vendor'
 $work = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Force $work, $vendor | Out-Null
+& "$PSScriptRoot/vendor-flowseal.ps1" -Archive $FlowsealWindowsArchive
 if (!$ZapretArchive) {
     $ZapretArchive = Join-Path $work 'zapret.zip'
     Invoke-WebRequest 'https://github.com/bol-van/zapret/releases/download/v72.13/zapret-v72.13.zip' -OutFile $ZapretArchive
@@ -26,7 +27,6 @@ $list = Join-Path $work 'zapret-discord-youtube-2.0.0-rc2/lists/list-general.txt
 Copy-Item -LiteralPath $list -Destination "$vendor/domains.txt" -Force
 Copy-Item -LiteralPath "$source/docs/LICENSE.txt" -Destination "$vendor/LICENSE.zapret.txt" -Force
 $platforms = @(
-    @{ name = 'windows-x86_64'; os = 'windows'; arch = 'x86_64'; files = @('winws.exe', 'WinDivert.dll', 'WinDivert64.sys', 'cygwin1.dll') },
     @{ name = 'linux-x86_64'; os = 'linux'; arch = 'x86_64'; files = @('nfqws') },
     @{ name = 'linux-arm64'; os = 'linux'; arch = 'aarch64'; files = @('nfqws') }
 )

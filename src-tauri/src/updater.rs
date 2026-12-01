@@ -2,9 +2,21 @@ use crate::bootstrap::{verify, write_atomic};
 use reqwest::{Client, Url};
 use std::{io::{Cursor, Read}, path::Path, time::Duration};
 
+#[cfg(windows)]
+const URL: &str = "https://github.com/Flowseal/zapret-discord-youtube/releases/download/1.10.4/zapret-discord-youtube-1.10.4.zip";
+#[cfg(windows)]
+const DIGEST: &str = "291af673bd0238506f9548e0e94ca0abf244000f4c9a06960544fb01c5f97b34";
+#[cfg(windows)]
+const ENTRY: &str = "zapret-discord-youtube-1.10.4/lists/list-general.txt";
+#[cfg(windows)]
+pub const OFFLINE: &str = include_str!("../vendor/flowseal/lists/list-general.txt");
+#[cfg(not(windows))]
 const URL: &str = "https://github.com/Flowseal/zapret-discord-youtube/releases/download/2.0.0-rc2/zapret-discord-youtube-2.0.0-rc2.zip";
+#[cfg(not(windows))]
 const DIGEST: &str = "fcb3588a679413db96793e731cea8762bdd509e9991949dee552732b4228e3cc";
+#[cfg(not(windows))]
 const ENTRY: &str = "zapret-discord-youtube-2.0.0-rc2/lists/list-general.txt";
+#[cfg(not(windows))]
 pub const OFFLINE: &str = include_str!("../vendor/domains.txt");
 const CACHE_NAME: &str = "verified-flowseal-domains.txt";
 
@@ -16,7 +28,7 @@ pub fn list(root: &Path) -> String {
 }
 
 pub async fn refresh(root: &Path) -> Result<(), String> {
-    const LIMIT: usize = 2 * 1024 * 1024;
+    const LIMIT: usize = 8 * 1024 * 1024;
     let destination = root.join(CACHE_NAME);
     if std::fs::read(&destination).is_ok_and(|bytes| bytes == OFFLINE.as_bytes()) {
         return Ok(());

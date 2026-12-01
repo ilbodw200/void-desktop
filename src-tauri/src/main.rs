@@ -7,6 +7,7 @@ mod probe;
 mod releases;
 mod service;
 mod updater;
+mod warp;
 mod zapret;
 
 use service::{Core, Settings, Status};
@@ -26,6 +27,12 @@ const WINDOW_STATE: StateFlags = StateFlags::SIZE.union(StateFlags::POSITION).un
 type Shared = Mutex<Core>;
 #[derive(Default)]
 struct Quitting(AtomicBool);
+
+#[tauri::command]
+fn open_warp_install() -> Result<(), String> {
+    tauri_plugin_opener::open_url("https://developers.cloudflare.com/warp-client/get-started/windows/", None::<&str>)
+        .map_err(|error| error.to_string())
+}
 
 #[tauri::command]
 async fn status(core: State<'_, Shared>) -> Result<Status, String> {
@@ -120,7 +127,10 @@ fn update_tray(app: &AppHandle, status: &Status) {
         } else {
             text("Turn on Bypass DPI", "Включить обход DPI")
         });
-        let _ = items.dns.set_text(if status.dns {
+        let _ = items.dns.set_text(if status.settings.mode == "warp" {
+            if status.dns { text("Disconnect WARP", "Отключить WARP") }
+            else { text("Connect WARP", "Подключить WARP") }
+        } else if status.dns {
             text("Turn off Cloudflare DNS", "Выключить Cloudflare DNS")
         } else {
             text("Turn on Cloudflare DNS", "Включить Cloudflare DNS")
@@ -165,7 +175,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::Builder::new().build())
         .plugin(tauri_plugin_window_state::Builder::default().with_state_flags(WINDOW_STATE).build())
         .manage(Quitting::default())
-        .invoke_handler(tauri::generate_handler![status, toggle, save_settings, rescan, releases::check_updates, releases::open_releases])
+        .invoke_handler(tauri::generate_handler![status, toggle, save_settings, rescan, open_warp_install, releases::check_updates, releases::open_releases])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
